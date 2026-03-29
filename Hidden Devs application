@@ -1,0 +1,849 @@
+-- SERVICES --
+local players           = game:GetService("Players")
+local replicatedStorage = game:GetService("ReplicatedStorage")
+local dataStoreServices = game:GetService("DataStoreService")
+local soundService      = game:GetService("SoundService")
+local marketplaceService= game:GetService("MarketplaceService")
+local groupService      = game:GetService("GroupService")
+
+-- DATASTORES -- 
+local playerData = dataStoreServices:GetDataStore("PlayerData")
+
+local winsStore  = dataStoreServices:GetOrderedDataStore("Wins")
+local coinsStore = dataStoreServices:GetOrderedDataStore("Coins")
+local robuxStore = dataStoreServices:GetOrderedDataStore("RobuxSpent")
+
+-- MODULES -- 
+local crateConfig = require(replicatedStorage:WaitForChild("CrateConfig"))
+
+-- MY GROUP ID --
+local groupId = 327639519
+
+-- GAMEPASSES --
+local COINS_GAMEPASS_ID = 1749730125
+local playerHasVIP = {}
+local VIP_GAMEPASS_ID = 1753341445
+
+
+-- USED FOR DEVPRODUCT --
+local playerSecretNumbers = {}
+
+local ROBUX_COSTS = {
+	[3557748919] = 29,  -- premium 1x
+	[3557748979] = 79,  -- premium 3x
+	[3557749146] = 239, -- premium 10x
+	[3558310817] = 39,  -- 500 coins
+	[3558310874] = 79,  -- 2000 coins
+	[3558310957] = 199,
+	[3562154141] = 19,
+}
+
+
+
+-- REFERENCES -- 
+local waitingArena    = game.Workspace:WaitForChild("Waiting Area")
+local spawnLoc        = waitingArena:WaitForChild("Main Platform")
+local platformsFolder = workspace:WaitForChild("Platforms")
+local mapsFolder      = workspace:WaitForChild("Maps")
+local skinsFolder = workspace:WaitForChild("Skins")
+
+-- DICTIONAIRY -- 
+local playerSkins = {} -- playerSkins[player] = "Golf"
+local playerSounds = {} -- playerSounds[player] = "Duck"
+
+-- SOUND REQUIREMENTS -- 
+local SOUND_UNLOCKS = {
+	{name = "Oof",  wins = 1},
+	{name = "Duck", wins = 3},
+	{name = "Bell", wins = 6},
+	{name = "Crash", wins = 9},
+	{name = "Clown", wins = 13},
+	{name = "Meow", wins = 17},
+	{name = "Monster", wins = 25},
+}
+
+-- DEV PRODUCT TO AMOUNT --
+local PRODUCT_ROLLS = {
+	[3557748919] = 1,  -- premium 1x
+	[3557748979] = 3,  -- premium 3x
+	[3557749146] = 10, -- premium 10x
+}	
+
+-- REMOTE EVENTS --
+local events = replicatedStorage:WaitForChild("Events")
+local showGamemode = events:WaitForChild("ShowGamemode")
+local higherLowerAnswer = events:WaitForChild("HigherLowerAnswer")
+local closestWinsAnswer = events:WaitForChild("ClosestWinsAnswer")
+local eliminatePlayer = events:WaitForChild("EliminatePlayer")
+local roundWinner = events:WaitForChild("RoundWinner")
+local updateCountdown = events:WaitForChild("UpdateCountdown")
+local showMap = events:WaitForChild("ShowMap")
+local toggleAFK = events:WaitForChild("ToggleAFK")
+local roundEnd = events:WaitForChild("RoundEnd")
+local showCoins = events:WaitForChild("ShowCoins")
+local lockCamera = events:WaitForChild("LockCamera")
+local unlockCamera = events:WaitForChild("UnlockCamera")
+local updateEquippedSkin = events:WaitForChild("UpdateEquippedSkin")
+local updateEquippedSound = events:WaitForChild("UpdateEquippedSound")
+local loadPlayerData = events:WaitForChild("LoadPlayerData")
+local buyCrate = events:WaitForChild("BuyCrate")
+local crateResult = events:WaitForChild("CrateResult")
+local setupVIP = events:WaitForChild("SetupVIP")
+local playCountdownSound = events:WaitForChild("PlayCountdownSound")
+local hintResult = events:WaitForChild("HintResult")
+
+
+-- DICTIONAIRES -- 
+local playerOwnedSkins = {} 
+local playerOwnedSounds = {}
+
+
+-- SCREEN --
+local screen = workspace:WaitForChild("Screen"):WaitForChild("Screen"):WaitForChild("Screen")
+local surfaceGui = screen:WaitForChild("SurfaceGui")
+local gamemodeLabel = surfaceGui:WaitForChild("Gamemode")
+local screenLabel = surfaceGui:WaitForChild("TextLabel")
+
+-- ROUND VALUES -- 
+local MIN_PLAYERS = 2
+local INTERMISSION_TIME = 15
+local ROUND_TIME = 15
+
+
+-- SETUP FUNCTION
+local function setupPlayerValues(player)
+	if not player:FindFirstChild("AFK") then
+		local afk = Instance.new("BoolValue", player)
+		afk.Name = "AFK"
+		afk.Value = false
+	end
+
+	if not player:FindFirstChild("InRound") then
+		local inRound = Instance.new("BoolValue", player)
+		inRound.Name = "InRound"
+		inRound.Value = false
+	end
+end
+
+-- TABLE OF WHO HAS GAMEPASS --
+local playerHasCoinsPass = {}
+
+local playSound = events:WaitForChild("PlaySound")
+
+-- APPLY PLAYERS PLATFORM SKIN --
+local function applyPlayerSkin(player, platform)
+	local skinName = playerSkins[player] or "Basic"
+	local skinModel = skinsFolder:FindFirstChild(skinName)
+	if not skinModel then return end
+
+	local skinSlot = platform:FindFirstChild("SkinSlot")
+	if not skinSlot then return end
+
+	local standingPart = platform:FindFirstChild("StandingPart")
+	if not standingPart then return end
+
+	-- Clear previous skin
+	for _, part in ipairs(skinSlot:GetChildren()) do
+		part:Destroy()
+	end
+
+	-- Clone the entire skin model
+	local clonedSkin = skinModel:Clone()
+	clonedSkin.Parent = skinSlot
+
+	-- Move the entire cloned model to the standingPart position at once
+	clonedSkin:PivotTo(standingPart.CFrame)
+end
+
+-- PLAYERS UNLOCKED SOUNDS -- 
+local function checkSoundUnlocks(player)
+	local leaderstats = player:FindFirstChild("leaderstats")
+	if not leaderstats then return end
+	local wins = leaderstats:FindFirstChild("Wins")
+	if not wins then return end
+
+	local changed = false -- looks if changed, 
+	for _, unlock in ipairs(SOUND_UNLOCKS) do
+		if wins.Value >= unlock.wins then
+			if not table.find(playerOwnedSounds[player], unlock.name) then
+				table.insert(playerOwnedSounds[player], unlock.name)
+				changed = true
+				print(player.Name .. " unlocked sound: " .. unlock.name)
+			end
+		end
+	end
+
+	if changed then -- and here we check if it has change we fire, if not change then firing is unnecessary
+		loadPlayerData:FireClient(player, playerOwnedSkins[player], playerOwnedSounds[player], wins.Value)
+	end
+end
+
+-- SETUPING UP LEADERSTATS, LOADING DATA-SKINS-SOUNDS --
+game.Players.PlayerAdded:Connect(function(plr)
+	local leaderstats = Instance.new("Folder", plr)
+	leaderstats.Name = "leaderstats"
+
+	local coins = Instance.new("IntValue", leaderstats)
+	coins.Name = "Coins"
+
+	local wins = Instance.new("IntValue", leaderstats)
+	wins.Name = "Wins"
+	
+	local robuxSpent = Instance.new("IntValue", plr)
+	robuxSpent.Name = "RobuxSpent"
+	
+	local group = Instance.new("BoolValue", plr)
+	group.Name = "Group"
+	
+	local playing = Instance.new("BoolValue", plr)
+	playing.Name = "Playing"
+	
+	
+
+	local char = plr.Character or plr.CharacterAdded:Wait()
+	local hrp = char:WaitForChild("HumanoidRootPart")
+	hrp.CFrame = spawnLoc.CFrame + Vector3.new(0, 5, 0)
+
+	setupPlayerValues(plr)
+
+	local success, data = pcall(function()
+		return playerData:GetAsync(plr.UserId)
+	end)
+
+	local ownedSkins = {"Basic"}
+	local ownedSounds = {}
+
+	if success and data then
+		coins.Value = data.Coins or 0
+		wins.Value = data.Wins or 0
+		robuxSpent.Value = data.RobuxSpent or 0
+		ownedSkins = data.OwnedSkins or {"Basic"}
+		ownedSounds = data.OwnedSounds or {}
+	end
+
+	-- Check coins gamepass
+	local hasCoinsPass = false
+	local successCoins, resultCoins = pcall(function()
+		return marketplaceService:UserOwnsGamePassAsync(plr.UserId, COINS_GAMEPASS_ID)
+	end)
+	if successCoins then hasCoinsPass = resultCoins end -- if success then hasCoinspass is the result
+	playerHasCoinsPass[plr] = hasCoinsPass -- inserting player to table, saying if its true or false
+
+	-- Check VIP gamepass
+	local hasVIP = false
+	local successVIP, resultVIP = pcall(function()
+		return marketplaceService:UserOwnsGamePassAsync(plr.UserId, VIP_GAMEPASS_ID)
+	end)
+	if successVIP then hasVIP = resultVIP end
+	playerHasVIP[plr] = hasVIP -- same here as previous
+
+	-- Set dictionaries FIRST
+	playerOwnedSkins[plr] = ownedSkins
+	playerOwnedSounds[plr] = ownedSounds
+
+	-- Then add VIP skin if they have VIP
+	if hasVIP then
+		if not table.find(playerOwnedSkins[plr], "VIP") then
+			table.insert(playerOwnedSkins[plr], "VIP")
+		end
+		-- ADD THIS
+		if not table.find(playerOwnedSounds[plr], "VIP") then
+			table.insert(playerOwnedSounds[plr], "VIP")
+		end
+		setupVIP:FireAllClients(plr)
+	end
+	
+	local inGroup = false
+	local successGroup, resultGroup = pcall(function()
+		return plr:IsInGroupAsync(groupId)
+	end) 
+	
+	
+	if successGroup then inGroup = resultGroup end -- checking if group
+
+	if inGroup then
+		if not table.find(playerOwnedSkins[plr], "Group Member") then
+			table.insert(playerOwnedSkins[plr], "Group Member")
+		end
+	end
+
+	-- Fire data to client, skins, sounds and wins value
+	loadPlayerData:FireClient(plr, playerOwnedSkins[plr], playerOwnedSounds[plr], wins.Value)
+end)
+
+local claimFreeSkin = events:WaitForChild("ClaimFreeSkin")
+local freeSkinClaimed = {} -- prevent claiming twice
+
+claimFreeSkin.OnServerEvent:Connect(function(player)
+	if freeSkinClaimed[player] then return end
+	freeSkinClaimed[player] = true
+
+	if not table.find(playerOwnedSkins[player], "67") then
+		table.insert(playerOwnedSkins[player], "67")
+	end
+
+	local wins = player:FindFirstChild("leaderstats") and player.leaderstats:FindFirstChild("Wins")
+	loadPlayerData:FireClient(player, playerOwnedSkins[player], playerOwnedSounds[player] or {}, wins and wins.Value or 0)
+end)
+
+-- crate system
+buyCrate.OnServerEvent:Connect(function(player, crateType)
+	local crate = crateConfig[crateType]
+	if not crate then return end
+
+	local leaderstats = player:FindFirstChild("leaderstats")
+	if not leaderstats then return end
+	local coins = leaderstats:FindFirstChild("Coins")
+	if not coins then return end
+
+	if coins.Value < crate.cost then
+		crateResult:FireClient(player, "nocoins")
+		return
+	end
+
+	-- Roll based on probability
+	local roll = math.random() -- returns float between 0-1
+	local cumulative = 0
+	local skinName = nil
+
+	for _, skinData in ipairs(crate.skins) do
+		cumulative += skinData.chance -- add skin chance
+		if roll <= cumulative then -- if roll is less then 
+			skinName = skinData.name -- we choose the skinname to be that skin
+			break
+		end
+	end
+
+	if not skinName then -- if we didnt choose a skin then we choose the last one, which in my case,
+		-- is common always
+		skinName = crate.skins[#crate.skins].name
+	end
+
+	-- Always deduct coins
+	coins.Value -= crate.cost
+
+	-- Only add skin if not already owned
+	local owned = playerOwnedSkins[player] or {"Basic"}
+	if not table.find(owned, skinName) then
+		table.insert(playerOwnedSkins[player], skinName)
+	end
+	-- Always fire success so animation plays
+	crateResult:FireClient(player, "success", skinName, crateType)
+	loadPlayerData:FireClient(player, playerOwnedSkins[player], playerOwnedSounds[player] or {})
+end)
+
+-- we are updating the currently equipped skin
+updateEquippedSkin.OnServerEvent:Connect(function(player, skinName)
+	local skin = skinsFolder:FindFirstChild(skinName)
+	if skin then
+		playerSkins[player] = skinName
+		print(player.Name .. " equipped skin: " .. skinName)
+	end
+end)
+-- same here but for sounds
+updateEquippedSound.OnServerEvent:Connect(function(player, soundName)
+	local sound = soundService:FindFirstChild("EliminationSounds") and 
+		soundService.EliminationSounds:FindFirstChild(soundName)
+	if sound then
+		playerSounds[player] = soundName
+		print(player.Name .. " equipped sound: " .. soundName)
+	end
+end)
+
+
+
+-- FUNCTIONS --
+local function getEligiblePlayers()
+	local eligible = {}
+
+	for _, plr in pairs(players:GetChildren()) do
+		local AFK = plr:FindFirstChild("AFK")
+		local inRound = plr:FindFirstChild("InRound")
+		if not AFK or not inRound then continue end
+
+		if AFK.Value == false and inRound.Value == false then
+			table.insert(eligible, plr) -- insert if plr isnt afk or in round
+		end
+
+	end
+
+	return eligible -- returning the table with players who are eligible
+end
+
+local function intermission()
+	-- While waiting for players, keep updating the label
+	while #getEligiblePlayers() < MIN_PLAYERS do
+		updateCountdown:FireAllClients("Waiting for players...")
+		task.wait(1)
+	end
+
+	print("Enough players!")
+
+	for i = INTERMISSION_TIME, 1, -1 do -- deduct -1 each time, for the intermission time
+		updateCountdown:FireAllClients(i)
+		if i <= 3 then
+			playCountdownSound:FireAllClients("Intermission")
+		end
+		task.wait(1)
+		if #getEligiblePlayers() < MIN_PLAYERS then
+			updateCountdown:FireAllClients(0)
+			return false -- if under min_players then false
+		end
+		
+		
+	end
+
+	updateCountdown:FireAllClients(0)
+	return true -- else we return true here
+end
+
+
+-- teleporting plr to hub
+local function teleportToHub(player)
+	local character = player.Character
+	if character and character:FindFirstChild("HumanoidRootPart") then
+		character.HumanoidRootPart.CFrame = spawnLoc.CFrame + Vector3.new(0, 5, 0)
+
+		-- Unlock movement
+		local humanoid = character:FindFirstChild("Humanoid")
+		if humanoid then
+			humanoid.WalkSpeed = 16 -- default Roblox walkspeed
+			humanoid.JumpPower = 50 -- default Roblox jumppower
+		end
+	end
+	unlockCamera:FireClient(player)
+end
+-- teleport plr to platform
+local function teleportToPlatform(player, platform)
+	local character = player.Character
+	local standingPart = platform:FindFirstChild("StandingPart")
+	if character and character:FindFirstChild("HumanoidRootPart") and standingPart then
+		character.HumanoidRootPart.CFrame = standingPart.CFrame + Vector3.new(0, 4, 0)
+
+		-- Lock movement
+		local humanoid = character:FindFirstChild("Humanoid")
+		if humanoid then
+			humanoid.WalkSpeed = 0
+			humanoid.JumpPower = 0
+		end
+	end
+end
+-- collecting answers
+local function collectAnswers(roundPlayers, remoteEvent)
+	local answers = {}
+
+	local roundPlayerSet = {}
+	for _, p in ipairs(roundPlayers) do
+		roundPlayerSet[p] = true -- setting plr to key which is true
+	end
+
+	local connection = remoteEvent.OnServerEvent:Connect(function(player, answer) -- creating temporary conn
+		if roundPlayerSet[player] then
+			answers[player] = answer -- plr is key, answer is value
+			print("Answer stored for: " .. player.Name .. " = " .. tostring(answer))
+		end
+	end)
+
+	for i = ROUND_TIME, 1, -1 do -- remove one sec for round time until 0, just used for sound
+		updateCountdown:FireAllClients(i, "round")
+		if i <= 3 then
+			playCountdownSound:FireAllClients("Round")
+		end
+		task.wait(1)
+	end
+	updateCountdown:FireAllClients(0, "round")
+	
+	connection:Disconnect() -- disconnecting so we arent creating overlapped connections
+	return answers -- returning the table of answer where player is key, value is answer
+end
+-- first of the gamemodes --
+local function runHigherLower(roundPlayers, secretNumber)
+	local activePlayers = {}
+	for _, p in ipairs(roundPlayers) do
+		table.insert(activePlayers, p) -- inserting all roundplayers into activeplayers
+	end
+
+	local isFirstPhase = true -- first phase true
+	
+	local minRange = 0 -- game is about guessing 0-100, so by doing this we are narrowing the range down each round
+	local maxRange = 100
+	
+	
+	while #activePlayers > 1 do -- while there is more than 1 player, then the game isnt over.
+		if minRange >= maxRange then break end
+		
+		local shownNumber = math.random(minRange, maxRange) -- choosing random number between the range
+		local correctAnswer = secretNumber > shownNumber and "higher" or "lower" -- correct answer is higher if secret is bigger
+		screenLabel.Text = "Is the secret number higher or lower than " .. shownNumber .. "?"
+
+		for _, player in ipairs(activePlayers) do
+			showGamemode:FireClient(player, "HigherLower", shownNumber, isFirstPhase) 
+		end
+
+		isFirstPhase = false -- settings first phase to false
+
+		local answers = collectAnswers(activePlayers, higherLowerAnswer) -- answers is what the collectAnswer is returning, so a table
+
+		local survivors = {} -- empty table for survivors
+		local allCorrect = true -- bool
+		
+		if correctAnswer == "higher" then
+			minRange = shownNumber + 1 -- here we are narrowing it down
+		else
+			maxRange = shownNumber - 1 -- goes for this one too
+		end
+
+		for _, player in ipairs(activePlayers) do
+			local answer = answers[player]
+
+			if answer == correctAnswer then -- if answer is correctanswer then we are inserting them to the table
+				table.insert(survivors, player)
+			else
+				allCorrect = false
+				player.InRound.Value = false
+				local soundName = playerSounds[player] or nil
+				eliminatePlayer:FireAllClients(player, soundName)
+				teleportToHub(player) -- else we are teleporting to hub, playing sound, and setting some bools to false
+			end
+		end
+
+		activePlayers = survivors -- here we are making the activeplayers to the survivors.
+
+		if allCorrect and #activePlayers > 1 then
+			task.wait(2)
+			continue
+		end
+
+		task.wait(2)
+	end
+
+	return activePlayers[1] -- this runs when there are only one player left, we are returning that player
+end
+
+-- other gamemode
+local function runClosestWins(roundPlayers, secretNumber)
+	local activePlayers = {} -- activeplayers table
+	for _, p in ipairs(roundPlayers) do
+		table.insert(activePlayers, p) -- inserting roundplayers here
+	end
+
+	local isFirstPhase = true 
+
+	while #activePlayers > 1 do -- while theres more then one player do
+		for _, player in ipairs(activePlayers) do
+			showGamemode:FireClient(player, "ClosestWins", nil, isFirstPhase) 
+		end
+
+		isFirstPhase = false 
+
+		screenLabel.Text = "Furthest away gets Eliminated!"
+
+
+		local answers = collectAnswers(activePlayers, closestWinsAnswer) -- answers is a table
+
+		
+		local distances = {} -- creating table for distances
+		for _, player in ipairs(activePlayers) do
+			local guess = tonumber(answers[player]) or -999 -- we are taking the string to a number, or -999 if not answered
+			distances[player] = math.abs(guess - secretNumber) -- stripping the negative sign from the guess
+			-- also inserting guess into table
+		end
+
+		-- Find the worst distance
+		local maxDistance = 0
+		for _, distance in pairs(distances) do
+			if distance > maxDistance then
+				maxDistance = distance -- this only changes if the distance is higher then maxdistance
+			end
+		end
+
+		-- Eliminate everyone at that worst distance
+		local survivors = {}
+		for _, player in ipairs(activePlayers) do
+			if distances[player] == maxDistance then -- eliminate player with maxdistance
+				player.InRound.Value = false
+				local soundName = playerSounds[player] or nil
+				eliminatePlayer:FireAllClients(player, soundName)
+				teleportToHub(player)
+			else
+				table.insert(survivors, player)
+			end
+		end
+
+		activePlayers = survivors
+		task.wait(2)
+	end
+
+	return activePlayers[1] -- returning winner, only runs if one remaining player
+end
+-- hiding maps, wont explain bc very simple
+local function hideAllMaps()
+	for _, mapFolder in ipairs(mapsFolder:GetChildren()) do
+		for _, obj in ipairs(mapFolder:GetDescendants()) do
+			if obj:IsA("BasePart") then
+				obj.Transparency = 1
+				obj.CanCollide = false
+				
+			elseif obj:IsA("PointLight") then
+				obj.Enabled = false
+				
+			end
+		end
+	end
+end
+
+-- activating maps, also too simple to explain
+local function activateMap(mapFolder)
+	for _, obj in ipairs(mapFolder:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			
+			obj.Transparency = obj:GetAttribute("OriginalTransparency") or 0
+			obj.CanCollide = true
+			
+		elseif obj:IsA("PointLight") then
+			obj.Enabled = true	
+			
+		end
+	end
+end
+
+-- also simple
+local function initMaps()
+	for _, mapFolder in ipairs(mapsFolder:GetChildren()) do
+		for _, obj in ipairs(mapFolder:GetDescendants()) do
+			if obj:IsA("BasePart") then
+				obj:SetAttribute("OriginalTransparency", obj.Transparency)
+			end
+		end
+	end
+	hideAllMaps()
+	
+	local normalMap = mapsFolder:FindFirstChild("Normal")
+	if normalMap then
+		activateMap(normalMap)
+	end
+end
+
+initMaps()
+-- starting the round
+local function startRound()
+	local roundPlayers = getEligiblePlayers() -- calling the function, roundplayers is the eligible players
+	print("Players in round: " .. #roundPlayers)
+	
+	local maps = mapsFolder:GetChildren()
+	local chosenMap = maps[math.random(1, #maps)] -- choosing random map from 1 to the total amount
+	hideAllMaps()
+	activateMap(chosenMap)
+	showMap:FireAllClients(chosenMap.Name) 
+	print(chosenMap.Name .. " Was Chosen!")
+	
+	local usedPlatforms = {} -- empty table
+
+	local platforms = platformsFolder:GetChildren()
+	print("Platforms found: " .. #platforms)
+
+	for i, player in ipairs(roundPlayers) do
+		if platforms[i] then -- if it finds a platform, it will teleport the player to the platform
+			print("Teleporting " .. player.Name .. " to platform " .. i)
+			teleportToPlatform(player, platforms[i]) -- giving plr and the platform
+			applyPlayerSkin(player, platforms[i]) -- applying the skin, to the specific platform
+			lockCamera:FireClient(player) -- locking camera to prevent movement of it
+			
+			table.insert(usedPlatforms, platforms[i]) -- inserting it so we know the occupied platforms
+			for _, part in ipairs(platforms[i]:GetDescendants()) do
+				local skinSlot = platforms[i]:FindFirstChild("SkinSlot") -- finding a model called skinslot
+				if part:IsA("BasePart") and (not skinSlot or not part:IsDescendantOf(skinSlot)) then -- if part isnt descendant of the skin then transparent
+					part.Transparency = 1
+				end
+			end
+		else
+			print("No platform found for index " .. i)
+		end
+	end
+
+	local secretNumber = math.random(0, 100)
+	print("Secret number: " .. secretNumber)
+	
+	for _, player in ipairs(roundPlayers) do
+		playerSecretNumbers[player] = secretNumber -- creating it so players are able to buy devproduct to reveal number
+	end
+
+	local gamemodes = {"HigherLower", "ClosestWins"}
+	local chosenMode = gamemodes[math.random(1, #gamemodes)]
+	print("Gamemode: " .. chosenMode)
+	gamemodeLabel.Text = chosenMode == "HigherLower" and "Higher Lower!" or "Closest Wins!"
+
+	local winner = nil
+
+	if chosenMode == "HigherLower" then
+		winner = runHigherLower(roundPlayers, secretNumber) -- winner is what it is returnng
+	elseif chosenMode == "ClosestWins" then
+		winner = runClosestWins(roundPlayers, secretNumber) -- same here 
+	end
+
+	if winner then -- just rewarding player 
+		local leaderstats = winner:FindFirstChild("leaderstats")
+		if leaderstats then
+			local winCoins = 50
+			if playerHasCoinsPass[winner] then winCoins = winCoins * 2 end
+			if playerHasVIP[winner] then winCoins = math.floor(winCoins * 1.2) end
+			leaderstats.Coins.Value += winCoins
+			leaderstats.Wins.Value += 1
+			pcall(function() winsStore:SetAsync(tostring(winner.UserId), leaderstats.Wins.Value) end) -- updating datastore, for leaderboard
+			showCoins:FireClient(winner, winCoins + 10)
+		end
+		roundWinner:FireAllClients(winner)
+		checkSoundUnlocks(winner)
+	end
+	
+	for _, player in ipairs(roundPlayers) do
+		local leaderstats = player:FindFirstChild("leaderstats")
+		if leaderstats then
+			local partCoins = 10
+			if playerHasCoinsPass[player] then partCoins = partCoins * 2 end
+			if playerHasVIP[player] then partCoins = math.floor(partCoins * 1.2) end
+			leaderstats.Coins.Value += partCoins
+			if player ~= winner then
+				showCoins:FireClient(player, partCoins)
+			end
+		end
+		player.InRound.Value = false
+		teleportToHub(player)
+	end
+
+	print("Round over!")
+	hideAllMaps()
+	
+	local normalMap = mapsFolder:FindFirstChild("Normal")
+	if normalMap then
+		activateMap(normalMap)
+	end
+	
+	for _, player in ipairs(roundPlayers) do
+		playerSecretNumbers[player] = nil
+	end
+	
+	for _, platform in ipairs(usedPlatforms) do
+		local skinSlot = platform:FindFirstChild("SkinSlot")
+		for _, part in ipairs(platform:GetDescendants()) do
+			if part:IsA("BasePart") and (not skinSlot or not part:IsDescendantOf(skinSlot)) then
+				part.Transparency = 0
+			end
+		end
+	end
+	
+	gamemodeLabel.Text = ""
+	screenLabel.Text = ""
+	roundEnd:FireAllClients(secretNumber)
+	
+
+end
+
+-- intermission caller 
+task.spawn(function()
+	while true do 
+		local success = intermission()
+
+		if success then -- if func returns true then call startround
+			print("round starting")
+			startRound()
+			task.wait(3)
+		end
+	end
+
+end)
+
+
+-- toggle afk for player
+toggleAFK.OnServerEvent:Connect(function(player)
+	local afk = player:FindFirstChild("AFK")
+	if afk then
+		afk.Value = not afk.Value
+		print(player.Name .. " AFK: " .. tostring(afk.Value))
+	end
+end)
+-- saving stuff
+game.Players.PlayerRemoving:Connect(function(plr)
+	playerHasCoinsPass[plr] = nil -- for memoryleak preventing
+	local leaderstats = plr:FindFirstChild("leaderstats")
+	if not leaderstats then return end
+	local coins = leaderstats:FindFirstChild("Coins")
+	local wins = leaderstats:FindFirstChild("Wins")
+	
+	freeSkinClaimed[plr] = nil -- for memoryleak preventing
+
+	local success, err = pcall(function()
+		playerData:SetAsync(plr.UserId, {
+			Coins = coins and coins.Value or 0,
+			Wins = wins and wins.Value or 0,
+			RobuxSpent = plr:FindFirstChild("RobuxSpent") and plr.RobuxSpent.Value or 0,
+			OwnedSkins = playerOwnedSkins[plr] or {"Basic"},
+			OwnedSounds = playerOwnedSounds[plr] or {}
+		})
+	end) -- table with values for player
+	
+	-- here I could've used only one but decided not too, I forgot about it
+	pcall(function() winsStore:SetAsync(tostring(plr.UserId),  wins and wins.Value or 0)  end)
+	pcall(function() coinsStore:SetAsync(tostring(plr.UserId), coins and coins.Value or 0) end)
+	pcall(function() robuxStore:SetAsync(tostring(plr.UserId), plr:FindFirstChild("RobuxSpent") and plr.RobuxSpent.Value or 0) end)
+	
+	playerHasVIP[plr] = nil -- memory leak prevention
+
+	if success then print("Saved " .. plr.Name) end
+	-- memory leak prevention down here
+	playerSkins[plr] = nil
+	playerSounds[plr] = nil
+	playerOwnedSkins[plr] = nil
+	playerOwnedSounds[plr] = nil
+end)
+-- saving if server would immeditaley shut down
+game:BindToClose(function()
+	local saveThreads = {}
+	for _, plr in pairs(game.Players:GetPlayers()) do
+		table.insert(saveThreads, task.spawn(function()
+			local leaderstats = plr:FindFirstChild("leaderstats")
+			if not leaderstats then return end
+			local coins = leaderstats:FindFirstChild("Coins")
+			local wins = leaderstats:FindFirstChild("Wins")
+			if not coins or not wins then return end
+			local success, err = pcall(function()
+				playerData:SetAsync(plr.UserId, {
+					Coins = coins.Value,
+					Wins = wins.Value,
+					OwnedSkins = playerOwnedSkins[plr] or {"Basic"},
+					OwnedSounds = playerOwnedSounds[plr] or {},
+					RobuxSpent = plr:FindFirstChild("RobuxSpent") and plr.RobuxSpent.Value or 0 -- ADD
+				})
+			end)
+			if success then print("Saved " .. plr.Name) else warn(err) end
+		end))
+	end
+end)
+-- chances for skins, couldve put this is my module for other cases, but decided not too
+local PREMIUM_POOL = {
+	{name = "Tornado",       chance = 0.46},
+	{name = "Golden Throne", chance = 0.25},
+	{name = "Fire Slash",    chance = 0.16},
+	{name = "Dark Matter",   chance = 0.10},
+	{name = "Green Portal",  chance = 0.03},
+}
+
+local premiumCrateRoll = events:WaitForChild("PremiumCrateRoll")
+local premiumCrateResult = events:WaitForChild("PremiumCrateResult")
+
+-- same here calculating chances
+local function rollPremiumSkin()
+	local roll = math.random()
+	local cumulative = 0
+	for _, skinData in ipairs(PREMIUM_POOL) do
+		cumulative += skinData.chance
+		if roll <= cumulative then
+			return skinData.name
+		end
+	end
+	return PREMIUM_POOL[#PREMIUM_POOL].name -- return the last one, which this case is the rarest.
+end 
+
+-- Scripts have more stuff but now its only marketplace service and some other small stuff
+-- I know I couldve optimized the script more, but this game is very small, so optimization wasn't needed this time
+-- for larger games of course I'd use more modules and fewer datastores
